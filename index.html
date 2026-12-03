@@ -1,0 +1,1946 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>The Haunted Dark Room</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100dvh;
+      overflow: hidden;
+      background-color: #010204;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      touch-action: none;
+    }
+
+    #room-stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      background: #010204;
+      cursor: none;
+    }
+
+    #room-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Ultra-minimal diegetic sound toggle control - zero menus/cards */
+    #sound-toggle {
+      position: fixed;
+      bottom: 18px;
+      right: 20px;
+      z-index: 30;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 10px;
+      background: rgba(5, 8, 12, 0.55);
+      border: 1px solid rgba(120, 140, 160, 0.14);
+      border-radius: 3px;
+      color: rgba(148, 166, 184, 0.42);
+      font-size: 10px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: opacity 0.35s ease, color 0.35s ease, border-color 0.35s ease;
+      backdrop-filter: blur(2px);
+    }
+
+    #sound-toggle:hover {
+      color: rgba(190, 208, 224, 0.78);
+      border-color: rgba(148, 166, 184, 0.32);
+    }
+
+    #sound-toggle svg {
+      width: 12px;
+      height: 12px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.6;
+    }
+
+    /* Subtle faint initial audio hint that vanishes immediately after first click */
+    #audio-hint {
+      position: fixed;
+      bottom: 21px;
+      left: 22px;
+      z-index: 20;
+      color: rgba(130, 148, 165, 0.22);
+      font-size: 10px;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      pointer-events: none;
+      transition: opacity 1.2s ease;
+    }
+
+    #audio-hint.hidden-hint {
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="room-stage">
+    <canvas id="room-canvas"></canvas>
+  </div>
+
+  <div id="audio-hint">Move cursor to shine light &middot; Click anywhere for sound</div>
+
+  <button id="sound-toggle" type="button" aria-label="Toggle Horror Audio">
+    <svg id="icon-muted" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
+      <path stroke-linecap="round" stroke-linejoin="round" d="M22 9l-6 6M16 9l6 6" />
+    </svg>
+    <svg id="icon-unmuted" viewBox="0 0 24 24" style="display: none;">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
+      <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" />
+    </svg>
+    <span id="sound-label">Sound Off</span>
+  </button>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // =========================================================================
+      // 1. DETERMINISTIC NOISE & PROCEDURAL TEXTURE PRIMITIVES
+      // =========================================================================
+      const PERM = new Uint8Array(512);
+      (() => {
+        const p = new Uint8Array(256);
+        for (let i = 0; i < 256; i++) p[i] = i;
+        let seed = 133791;
+        for (let i = 255; i > 0; i--) {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          const j = seed % (i + 1);
+          const tmp = p[i];
+          p[i] = p[j];
+          p[j] = tmp;
+        }
+        for (let i = 0; i < 512; i++) PERM[i] = p[i & 255];
+      })();
+
+      function fade(t) {
+        return t * t * t * (t * (t * 6 - 15) + 10);
+      }
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function clamp(v, min, max) {
+        return v < min ? min : v > max ? max : v;
+      }
+
+      function smoothstep(edge0, edge1, x) {
+        const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+        return t * t * (3 - 2 * t);
+      }
+
+      function grad2(hash, x, y) {
+        switch (hash & 7) {
+          case 0: return x + y;
+          case 1: return -x + y;
+          case 2: return x - y;
+          case 3: return -x - y;
+          case 4: return x;
+          case 5: return -x;
+          case 6: return y;
+          default: return -y;
+        }
+      }
+
+      function noise2D(x, y) {
+        const X = Math.floor(x) & 255;
+        const Y = Math.floor(y) & 255;
+        const xf = x - Math.floor(x);
+        const yf = y - Math.floor(y);
+        const u = fade(xf);
+        const v = fade(yf);
+        const aa = PERM[PERM[X] + Y];
+        const ab = PERM[PERM[X] + Y + 1];
+        const ba = PERM[PERM[X + 1] + Y];
+        const bb = PERM[PERM[X + 1] + Y + 1];
+        const x1 = lerp(grad2(aa, xf, yf), grad2(ba, xf - 1, yf), u);
+        const x2 = lerp(grad2(ab, xf, yf - 1), grad2(bb, xf - 1, yf - 1), u);
+        return lerp(x1, x2, v);
+      }
+
+      function fbm(x, y, octaves = 4) {
+        let val = 0;
+        let amp = 0.5;
+        let freq = 1;
+        for (let i = 0; i < octaves; i++) {
+          val += amp * noise2D(x * freq, y * freq);
+          freq *= 2.03;
+          amp *= 0.5;
+        }
+        return val;
+      }
+
+      // =========================================================================
+      // 2. TERRIFYING CINEMA HORROR WEB AUDIO ENGINE
+      // =========================================================================
+      class HorrorSoundEngine {
+        constructor() {
+          this.ctx = null;
+          this.masterGain = null;
+          this.reverbNode = null;
+          this.isInitialized = false;
+          this.isMuted = true;
+          this.breathGain = null;
+          this.proximityTensionGain = null;
+          this.proximityOsc = null;
+          this.ambientTimers = [];
+          this.noiseBuffer = null;
+        }
+
+        init() {
+          if (this.isInitialized) return;
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+
+          this.ctx = new AudioCtx();
+          this.masterGain = this.ctx.createGain();
+          this.masterGain.gain.value = 0.0001;
+          this.masterGain.connect(this.ctx.destination);
+
+          // Create 4-second shared white/pink noise buffer
+          const sampleRate = this.ctx.sampleRate;
+          const length = sampleRate * 4;
+          this.noiseBuffer = this.ctx.createBuffer(1, length, sampleRate);
+          const data = this.noiseBuffer.getChannelData(0);
+          let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+          for (let i = 0; i < length; i++) {
+            const white = Math.random() * 2 - 1;
+            b0 = 0.99886 * b0 + white * 0.0555179;
+            b1 = 0.99332 * b1 + white * 0.0750759;
+            b2 = 0.96900 * b2 + white * 0.1538520;
+            b3 = 0.86650 * b3 + white * 0.3104856;
+            b4 = 0.55000 * b4 + white * 0.5329522;
+            b5 = -0.7616 * b5 - white * 0.0168980;
+            data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.08;
+            b6 = white * 0.115926;
+          }
+
+          // Dark abandoned room convolution reverb
+          this.reverbNode = this.ctx.createConvolver();
+          const revLen = Math.floor(sampleRate * 3.4);
+          const revBuf = this.ctx.createBuffer(2, revLen, sampleRate);
+          for (let ch = 0; ch < 2; ch++) {
+            const chData = revBuf.getChannelData(ch);
+            let lp = 0;
+            for (let i = 0; i < revLen; i++) {
+              const t = i / revLen;
+              const env = Math.pow(1 - t, 2.7);
+              const raw = (Math.random() * 2 - 1) * env;
+              lp = lp * 0.78 + raw * 0.22;
+              chData[i] = lp * 0.85;
+            }
+          }
+          this.reverbNode.buffer = revBuf;
+          const revGain = this.ctx.createGain();
+          revGain.gain.value = 0.55;
+          this.reverbNode.connect(revGain);
+          revGain.connect(this.masterGain);
+
+          this.startSubDrone();
+          this.startAbandonedWind();
+          this.startProximityDreadLayer();
+          this.scheduleCreaks();
+          this.scheduleWhispers();
+          this.scheduleGhostBreathing();
+
+          this.isInitialized = true;
+          this.setMuted(false);
+        }
+
+        setMuted(muted) {
+          if (!this.isInitialized) {
+            if (!muted) this.init();
+            return;
+          }
+          this.isMuted = muted;
+          if (this.ctx.state === 'suspended' && !muted) {
+            this.ctx.resume();
+          }
+          const now = this.ctx.currentTime;
+          this.masterGain.gain.cancelScheduledValues(now);
+          this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+          this.masterGain.gain.linearRampToValueAtTime(muted ? 0.0001 : 0.92, now + 0.45);
+        }
+
+        // 1. Low-frequency ominous psychological horror room drone
+        startSubDrone() {
+          const freqs = [36.5, 37.9, 54.8, 73.2];
+          const droneBus = this.ctx.createGain();
+          droneBus.gain.value = 0.24;
+
+          const lp = this.ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.value = 115;
+          lp.Q.value = 1.8;
+
+          // Slow dark modulation on drone cutoff
+          const lfo = this.ctx.createOscillator();
+          const lfoGain = this.ctx.createGain();
+          lfo.frequency.value = 0.07;
+          lfoGain.gain.value = 38;
+          lfo.connect(lfoGain);
+          lfoGain.connect(lp.frequency);
+          lfo.start();
+
+          freqs.forEach((f, idx) => {
+            const osc = this.ctx.createOscillator();
+            osc.type = idx < 2 ? 'sine' : 'triangle';
+            osc.frequency.value = f;
+            const g = this.ctx.createGain();
+            g.gain.value = idx < 2 ? 0.45 : 0.14;
+            osc.connect(g);
+            g.connect(lp);
+            osc.start();
+          });
+
+          lp.connect(droneBus);
+          droneBus.connect(this.masterGain);
+        }
+
+        // 2. Cold eerie wind blowing through cracked window panes
+        startAbandonedWind() {
+          const createDraft = (baseFreq, panVal, lfoRate) => {
+            const src = this.ctx.createBufferSource();
+            src.buffer = this.noiseBuffer;
+            src.loop = true;
+
+            const bp = this.ctx.createBiquadFilter();
+            bp.type = 'bandpass';
+            bp.frequency.value = baseFreq;
+            bp.Q.value = 4.5;
+
+            const lfo = this.ctx.createOscillator();
+            const lfoGain = this.ctx.createGain();
+            lfo.frequency.value = lfoRate;
+            lfoGain.gain.value = baseFreq * 0.42;
+            lfo.connect(lfoGain);
+            lfoGain.connect(bp.frequency);
+
+            const vol = this.ctx.createGain();
+            vol.gain.value = 0.15;
+
+            const ampLfo = this.ctx.createOscillator();
+            const ampLfoGain = this.ctx.createGain();
+            ampLfo.frequency.value = lfoRate * 0.63;
+            ampLfoGain.gain.value = 0.08;
+            ampLfo.connect(ampLfoGain);
+            ampLfoGain.connect(vol.gain);
+
+            const panner = this.ctx.createStereoPanner
+              ? this.ctx.createStereoPanner()
+              : null;
+
+            src.connect(bp);
+            bp.connect(vol);
+            if (panner) {
+              panner.pan.value = panVal;
+              vol.connect(panner);
+              panner.connect(this.masterGain);
+              panner.connect(this.reverbNode);
+            } else {
+              vol.connect(this.masterGain);
+            }
+
+            src.start(0, Math.random() * 2);
+            lfo.start();
+            ampLfo.start();
+          };
+
+          createDraft(235, -0.45, 0.09);
+          createDraft(410, 0.38, 0.065);
+        }
+
+        // Subtle uneasy harmonic tension when beam lingers near or on the ghost
+        startProximityDreadLayer() {
+          this.proximityTensionGain = this.ctx.createGain();
+          this.proximityTensionGain.gain.value = 0.0001;
+
+          const o1 = this.ctx.createOscillator();
+          const o2 = this.ctx.createOscillator();
+          o1.type = 'sine';
+          o2.type = 'sawtooth';
+          o1.frequency.value = 466.16; // unsettling high B-flat
+          o2.frequency.value = 491.5;  // dissonant beating interval
+
+          const bp = this.ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = 520;
+          bp.Q.value = 6.0;
+
+          const g2 = this.ctx.createGain();
+          g2.gain.value = 0.18;
+
+          o1.connect(bp);
+          o2.connect(g2);
+          g2.connect(bp);
+          bp.connect(this.proximityTensionGain);
+          this.proximityTensionGain.connect(this.reverbNode);
+          this.proximityTensionGain.connect(this.masterGain);
+
+          o1.start();
+          o2.start();
+        }
+
+        updateProximity(closeness01) {
+          if (!this.isInitialized || this.isMuted) return;
+          const now = this.ctx.currentTime;
+          const target = 0.0001 + Math.pow(closeness01, 2.2) * 0.055;
+          this.proximityTensionGain.gain.setTargetAtTime(target, now, 0.18);
+        }
+
+        // 3. Creaking old floorboards & settling decayed wood (stick-slip physical model)
+        triggerWoodCreak() {
+          if (!this.isInitialized || this.isMuted) return;
+          const now = this.ctx.currentTime;
+          const duration = 0.75 + Math.random() * 1.15;
+          const pulseCount = Math.floor(18 + Math.random() * 26);
+          const panVal = (Math.random() * 1.6) - 0.8;
+          const baseRes = 210 + Math.random() * 230;
+
+          const bodyFilter = this.ctx.createBiquadFilter();
+          bodyFilter.type = 'bandpass';
+          bodyFilter.frequency.setValueAtTime(baseRes, now);
+          bodyFilter.frequency.linearRampToValueAtTime(baseRes * (0.78 + Math.random() * 0.35), now + duration);
+          bodyFilter.Q.value = 9.5;
+
+          const bodyFilter2 = this.ctx.createBiquadFilter();
+          bodyFilter2.type = 'peaking';
+          bodyFilter2.frequency.value = baseRes * 2.35;
+          bodyFilter2.gain.value = 8;
+          bodyFilter2.Q.value = 4;
+
+          const outGain = this.ctx.createGain();
+          outGain.gain.value = 0.22;
+
+          const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
+          bodyFilter.connect(bodyFilter2);
+          bodyFilter2.connect(outGain);
+          if (panner) {
+            panner.pan.value = panVal;
+            outGain.connect(panner);
+            panner.connect(this.reverbNode);
+            panner.connect(this.masterGain);
+          } else {
+            outGain.connect(this.reverbNode);
+            outGain.connect(this.masterGain);
+          }
+
+          let tOffset = 0;
+          for (let i = 0; i < pulseCount; i++) {
+            const progress = i / pulseCount;
+            tOffset += (0.014 + progress * 0.038) * (0.8 + Math.random() * 0.4);
+            if (tOffset > duration) break;
+
+            const osc = this.ctx.createOscillator();
+            osc.type = 'sawtooth';
+            osc.frequency.value = 85 + (1 - progress) * 65 + Math.random() * 12;
+
+            const g = this.ctx.createGain();
+            const t = now + tOffset;
+            const envAmp = Math.sin(progress * Math.PI) * 0.35;
+            g.gain.setValueAtTime(0.0001, t);
+            g.gain.linearRampToValueAtTime(envAmp, t + 0.004);
+            g.gain.exponentialRampToValueAtTime(0.0001, t + 0.026);
+
+            osc.connect(g);
+            g.connect(bodyFilter);
+            osc.start(t);
+            osc.stop(t + 0.03);
+          }
+        }
+
+        // 4. Distant mysterious ghostly whispers behind the walls (formant-filtered sibilance)
+        triggerDistantWhisper() {
+          if (!this.isInitialized || this.isMuted) return;
+          const now = this.ctx.currentTime;
+          const dur = 1.4 + Math.random() * 1.5;
+
+          const src = this.ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          src.loop = true;
+
+          // Vocal tract formants + eerie sibilance
+          const f1 = this.ctx.createBiquadFilter();
+          f1.type = 'bandpass';
+          f1.frequency.setValueAtTime(520 + Math.random() * 220, now);
+          f1.frequency.linearRampToValueAtTime(390 + Math.random() * 280, now + dur);
+          f1.Q.value = 6.5;
+
+          const f2 = this.ctx.createBiquadFilter();
+          f2.type = 'bandpass';
+          f2.frequency.setValueAtTime(1750 + Math.random() * 500, now);
+          f2.frequency.exponentialRampToValueAtTime(2450 + Math.random() * 450, now + dur * 0.6);
+          f2.Q.value = 7.5;
+
+          const sib = this.ctx.createBiquadFilter();
+          sib.type = 'bandpass';
+          sib.frequency.value = 4600 + Math.random() * 900;
+          sib.Q.value = 4.2;
+
+          const syllabicGain = this.ctx.createGain();
+          syllabicGain.gain.setValueAtTime(0.0001, now);
+
+          // Create rapid whisper syllable articulation
+          const syllables = 4 + Math.floor(Math.random() * 4);
+          let cursor = now + 0.05;
+          for (let s = 0; s < syllables; s++) {
+            const sLen = (dur * 0.8) / syllables;
+            const peak = (0.07 + Math.random() * 0.06) * Math.sin(((s + 0.5) / syllables) * Math.PI);
+            syllabicGain.gain.linearRampToValueAtTime(peak, cursor + sLen * 0.3);
+            syllabicGain.gain.linearRampToValueAtTime(0.004, cursor + sLen * 0.92);
+            cursor += sLen;
+          }
+          syllabicGain.gain.linearRampToValueAtTime(0.0001, now + dur);
+
+          const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
+          src.connect(f1);
+          src.connect(f2);
+          src.connect(sib);
+
+          const sibScale = this.ctx.createGain();
+          sibScale.gain.value = 0.45;
+          sib.connect(sibScale);
+
+          f1.connect(syllabicGain);
+          f2.connect(syllabicGain);
+          sibScale.connect(syllabicGain);
+
+          if (panner) {
+            panner.pan.value = (Math.random() < 0.5 ? -1 : 1) * (0.45 + Math.random() * 0.45);
+            syllabicGain.connect(panner);
+            panner.connect(this.reverbNode);
+          } else {
+            syllabicGain.connect(this.reverbNode);
+          }
+
+          src.start(now, Math.random() * 1.5);
+          src.stop(now + dur + 0.1);
+        }
+
+        // 5. Occasional ragged ghostly breathing originating from the ghost's corner
+        triggerGhostBreath(intensityScale = 1.0) {
+          if (!this.isInitialized || this.isMuted) return;
+          const now = this.ctx.currentTime;
+          const inhaleDur = 0.85 + Math.random() * 0.35;
+          const exhaleDur = 1.15 + Math.random() * 0.45;
+          const totalDur = inhaleDur + 0.18 + exhaleDur;
+
+          const src = this.ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          src.loop = true;
+
+          const throatFilter = this.ctx.createBiquadFilter();
+          throatFilter.type = 'bandpass';
+          throatFilter.frequency.setValueAtTime(780, now);
+          throatFilter.frequency.linearRampToValueAtTime(1020, now + inhaleDur);
+          throatFilter.frequency.setValueAtTime(640, now + inhaleDur + 0.18);
+          throatFilter.frequency.linearRampToValueAtTime(430, now + totalDur);
+          throatFilter.Q.value = 5.2;
+
+          // Subtle vocal rattle modulation
+          const rattleOsc = this.ctx.createOscillator();
+          const rattleGain = this.ctx.createGain();
+          rattleOsc.frequency.value = 26 + Math.random() * 8;
+          rattleGain.gain.value = 110;
+          rattleOsc.connect(rattleGain);
+          rattleGain.connect(throatFilter.frequency);
+
+          const env = this.ctx.createGain();
+          const peakAmp = 0.085 * intensityScale;
+          env.gain.setValueAtTime(0.0001, now);
+          env.gain.linearRampToValueAtTime(peakAmp * 0.82, now + inhaleDur * 0.55);
+          env.gain.linearRampToValueAtTime(0.002, now + inhaleDur);
+          env.gain.setValueAtTime(0.002, now + inhaleDur + 0.18);
+          env.gain.linearRampToValueAtTime(peakAmp, now + inhaleDur + 0.42);
+          env.gain.exponentialRampToValueAtTime(0.0001, now + totalDur);
+
+          const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
+          src.connect(throatFilter);
+          throatFilter.connect(env);
+
+          if (panner) {
+            panner.pan.value = 0.52; // Biased toward the dark right-hand alcove where she stands
+            env.connect(panner);
+            panner.connect(this.reverbNode);
+            panner.connect(this.masterGain);
+          } else {
+            env.connect(this.reverbNode);
+            env.connect(this.masterGain);
+          }
+
+          src.start(now, Math.random());
+          rattleOsc.start(now);
+          src.stop(now + totalDur + 0.05);
+          rattleOsc.stop(now + totalDur + 0.05);
+        }
+
+        // 6. SYNCHRONIZED TERRIFYING HORROR REVEAL STING
+        // Triggered at the exact frame the flashlight beam illuminates the hidden ghost
+        triggerGhostRevealShock(isPrimaryReveal = true) {
+          if (!this.isInitialized || this.isMuted) return;
+          const now = this.ctx.currentTime;
+          const power = isPrimaryReveal ? 1.0 : 0.72;
+
+          // A. Deep visceral sub-bass slam (heart-stopping chest thump)
+          const subOsc = this.ctx.createOscillator();
+          const subGain = this.ctx.createGain();
+          subOsc.type = 'sine';
+          subOsc.frequency.setValueAtTime(108, now);
+          subOsc.frequency.exponentialRampToValueAtTime(27, now + 1.35);
+          subGain.gain.setValueAtTime(0.001, now);
+          subGain.gain.linearRampToValueAtTime(0.78 * power, now + 0.016);
+          subGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.85);
+          subOsc.connect(subGain);
+          subGain.connect(this.masterGain);
+          subOsc.start(now);
+          subOsc.stop(now + 1.9);
+
+          // B. Bowed horror violin / waterphone dissonant screech cluster
+          const shriekFreqs = [1145, 1218, 1712, 2380, 3195];
+          const shriekBus = this.ctx.createGain();
+          shriekBus.gain.setValueAtTime(0.001, now);
+          shriekBus.gain.linearRampToValueAtTime(0.28 * power, now + 0.025);
+          shriekBus.gain.exponentialRampToValueAtTime(0.06 * power, now + 0.55);
+          shriekBus.gain.exponentialRampToValueAtTime(0.0001, now + 2.3);
+
+          // Mild saturation curve for raw acoustic string bite
+          const shaper = this.ctx.createWaveShaper();
+          const curve = new Float32Array(256);
+          for (let i = 0; i < 256; i++) {
+            const x = (i * 2) / 255 - 1;
+            curve[i] = Math.tanh(x * 2.6);
+          }
+          shaper.curve = curve;
+
+          const hp = this.ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.value = 780;
+
+          shriekFreqs.forEach((f, i) => {
+            const osc = this.ctx.createOscillator();
+            osc.type = i % 2 === 0 ? 'sawtooth' : 'triangle';
+            osc.frequency.setValueAtTime(f * 0.94, now);
+            osc.frequency.linearRampToValueAtTime(f * 1.05, now + 0.14);
+            osc.frequency.exponentialRampToValueAtTime(f * 0.89, now + 2.1);
+
+            const g = this.ctx.createGain();
+            g.gain.value = 1 / shriekFreqs.length;
+            osc.connect(g);
+            g.connect(shaper);
+            osc.start(now);
+            osc.stop(now + 2.35);
+          });
+
+          shaper.connect(hp);
+          hp.connect(shriekBus);
+          shriekBus.connect(this.masterGain);
+          shriekBus.connect(this.reverbNode);
+
+          // C. Chilling Ju-on guttural death-rattle / sharp ghostly gasp
+          const gaspSrc = this.ctx.createBufferSource();
+          gaspSrc.buffer = this.noiseBuffer;
+          gaspSrc.loop = true;
+
+          const gaspBp = this.ctx.createBiquadFilter();
+          gaspBp.type = 'bandpass';
+          gaspBp.frequency.setValueAtTime(1450, now);
+          gaspBp.frequency.exponentialRampToValueAtTime(620, now + 0.95);
+          gaspBp.Q.value = 4.0;
+
+          const rattleMod = this.ctx.createOscillator();
+          const rattleModGain = this.ctx.createGain();
+          rattleMod.type = 'square';
+          rattleMod.frequency.setValueAtTime(34, now);
+          rattleMod.frequency.linearRampToValueAtTime(19, now + 0.95);
+          rattleModGain.gain.value = 380;
+          rattleMod.connect(rattleModGain);
+          rattleModGain.connect(gaspBp.frequency);
+
+          const gaspGain = this.ctx.createGain();
+          gaspGain.gain.setValueAtTime(0.001, now);
+          gaspGain.gain.linearRampToValueAtTime(0.36 * power, now + 0.03);
+          gaspGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.15);
+
+          gaspSrc.connect(gaspBp);
+          gaspBp.connect(gaspGain);
+          gaspGain.connect(this.masterGain);
+          gaspGain.connect(this.reverbNode);
+
+          gaspSrc.start(now, 0.2);
+          rattleMod.start(now);
+          gaspSrc.stop(now + 1.2);
+          rattleMod.stop(now + 1.2);
+        }
+
+        scheduleCreaks() {
+          const loop = () => {
+            const delay = 5200 + Math.random() * 8500;
+            const id = setTimeout(() => {
+              this.triggerWoodCreak();
+              loop();
+            }, delay);
+            this.ambientTimers.push(id);
+          };
+          loop();
+        }
+
+        scheduleWhispers() {
+          const loop = () => {
+            const delay = 7500 + Math.random() * 11000;
+            const id = setTimeout(() => {
+              this.triggerDistantWhisper();
+              loop();
+            }, delay);
+            this.ambientTimers.push(id);
+          };
+          loop();
+        }
+
+        scheduleGhostBreathing() {
+          const loop = () => {
+            const delay = 6200 + Math.random() * 7800;
+            const id = setTimeout(() => {
+              this.triggerGhostBreath(1.0);
+              loop();
+            }, delay);
+            this.ambientTimers.push(id);
+          };
+          loop();
+        }
+      }
+
+      const soundEngine = new HorrorSoundEngine();
+
+      // =========================================================================
+      // 3. PHOTOREALISTIC HAUNTED ROOM + HIDDEN GHOST SCENE COMPOSITOR
+      // =========================================================================
+      const mainCanvas = document.getElementById('room-canvas');
+      const mainCtx = mainCanvas.getContext('2d', { alpha: false });
+
+      // Offscreen master scene buffer containing the decayed room AND the permanently fixed hidden ghost
+      const sceneCanvas = document.createElement('canvas');
+      const sceneCtx = sceneCanvas.getContext('2d', { willReadFrequently: true });
+
+      // Dedicated clean canvas for the photorealistic ghost figure & silhouette shadow
+      const ghostLayerCanvas = document.createElement('canvas');
+      const ghostLayerCtx = ghostLayerCanvas.getContext('2d', { willReadFrequently: true });
+
+      const ghostShadowCanvas = document.createElement('canvas');
+      const ghostShadowCtx = ghostShadowCanvas.getContext('2d');
+
+      // Offscreen stark high-contrast reveal buffer (for brief cold filament surge inside beam only)
+      const starkCanvas = document.createElement('canvas');
+      const starkCtx = starkCanvas.getContext('2d');
+
+      // Reusable local beam compositing canvas for 60fps optical falloff rendering
+      const beamBuffer = document.createElement('canvas');
+      const beamCtx = beamBuffer.getContext('2d');
+
+      let viewW = window.innerWidth;
+      let viewH = window.innerHeight;
+      let dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+
+      // Fixed coordinates of the hidden ghost in viewport space (anchored to the room background)
+      const ghostAnchor = {
+        normX: 0.77,
+        normFaceY: 0.44,
+        normBodyY: 0.62,
+        faceX: 0,
+        faceY: 0,
+        eyeLeftX: 0,
+        eyeLeftY: 0,
+        eyeRightX: 0,
+        eyeRightY: 0,
+        faceRadius: 60,
+        bodyHalfW: 80,
+        bodyTopY: 0,
+        bodyBottomY: 0,
+        layerX: 0,
+        layerY: 0,
+        layerW: 0,
+        layerH: 0
+      };
+
+      // Real urban-exploration decayed room textures from Pexels
+      const ROOM_IMAGE_URLS = [
+        'https://images.pexels.com/photos/3119220/pexels-photo-3119220.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=1080&w=1920',
+        'https://images.pexels.com/photos/12036100/pexels-photo-12036100.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=1080&w=1920'
+      ];
+
+      const loadedTextures = {
+        roomPrimary: null,
+        wallDecay: null
+      };
+
+      function loadImageAsset(url) {
+        return new Promise((resolve) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = url;
+        });
+      }
+
+      // Procedural fallback decayed room architecture (used underneath or if offline)
+      function paintProceduralAbandonedRoomBase(ctx, w, h) {
+        const floorY = Math.floor(h * 0.72);
+        const cornerX = Math.floor(w * 0.71);
+
+        // Plaster back & right recessed wall
+        const imgData = ctx.createImageData(w, h);
+        const data = imgData.data;
+
+        for (let y = 0; y < h; y++) {
+          const ny = y / h;
+          const isFloor = y >= floorY;
+
+          for (let x = 0; x < w; x++) {
+            const nx = x / w;
+            const idx = (y * w + x) * 4;
+
+            if (!isFloor) {
+              // Dirty damp plaster wall with peeling grime & water rot near ceiling/baseboard
+              const coarse = fbm(nx * 6.5, ny * 5.2, 4);
+              const fine = noise2D(nx * 65, ny * 65) * 0.14 + noise2D(nx * 180, ny * 180) * 0.08;
+              const ceilingLeak = smoothstep(0.24 + coarse * 0.12, 0.0, ny) * 0.45;
+              const baseboardRot = smoothstep(floorY / h - 0.12, floorY / h, ny) * 0.48;
+              const cornerShade = 1.0 - Math.exp(-Math.abs(nx - 0.71) * 14) * 0.42;
+              const rightWallShade = nx > 0.71 ? 0.74 : 1.0;
+
+              // Subtle faded vertical wallpaper remnants
+              const stripe = Math.sin(nx * 145) * 0.025 * (1 - ceilingLeak);
+
+              let lum = (0.31 + coarse * 0.14 + fine + stripe) * cornerShade * rightWallShade;
+              lum *= (1 - ceilingLeak) * (1 - baseboardRot);
+              lum = clamp(lum, 0.02, 0.48);
+
+              data[idx] = Math.floor(lum * 142);
+              data[idx + 1] = Math.floor(lum * 160);
+              data[idx + 2] = Math.floor(lum * 178);
+              data[idx + 3] = 255;
+            } else {
+              // Rotting perspective wooden floorboards
+              const fy = (y - floorY) / (h - floorY + 1);
+              const perspX = (nx - 0.5) / (0.32 + fy * 0.85);
+              const plankPhase = Math.abs((perspX * 14) % 1);
+              const seam = plankPhase < 0.045 ? 0.25 : 1.0;
+              const grain = fbm(perspX * 18, fy * 42, 3);
+              const dust = fbm(nx * 12 + 4, ny * 12, 3) * 0.08;
+              let lum = (0.14 + grain * 0.09 + dust) * seam * (0.45 + fy * 0.55);
+              lum = clamp(lum, 0.015, 0.28);
+
+              data[idx] = Math.floor(lum * 135);
+              data[idx + 1] = Math.floor(lum * 145);
+              data[idx + 2] = Math.floor(lum * 158);
+              data[idx + 3] = 255;
+            }
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+
+        // Decayed window frame & torn curtains on left side
+        const winX = w * 0.14;
+        const winY = h * 0.16;
+        const winW = w * 0.21;
+        const winH = h * 0.41;
+
+        ctx.fillStyle = '#070b10';
+        ctx.fillRect(winX, winY, winW, winH);
+
+        const nightGlass = ctx.createLinearGradient(winX, winY, winX, winY + winH);
+        nightGlass.addColorStop(0, 'rgba(28, 39, 50, 0.55)');
+        nightGlass.addColorStop(1, 'rgba(10, 15, 21, 0.35)');
+        ctx.fillStyle = nightGlass;
+        ctx.fillRect(winX + 8, winY + 8, winW - 16, winH - 16);
+
+        // Window muntins
+        ctx.fillStyle = '#12171d';
+        ctx.fillRect(winX + winW * 0.49, winY, 7, winH);
+        ctx.fillRect(winX, winY + winH * 0.48, winW, 7);
+        ctx.strokeStyle = '#182028';
+        ctx.lineWidth = 9;
+        ctx.strokeRect(winX, winY, winW, winH);
+
+        // Old iron bedframe & stained mattress in center-left
+        const bedX = w * 0.11;
+        const bedY = floorY - h * 0.13;
+        const bedW = w * 0.34;
+        const bedH = h * 0.15;
+        ctx.fillStyle = '#191f26';
+        ctx.fillRect(bedX, bedY, bedW, bedH * 0.68);
+        ctx.strokeStyle = '#10151b';
+        ctx.lineWidth = 5;
+        ctx.strokeRect(bedX, bedY - h * 0.08, 8, bedH + h * 0.08);
+        ctx.strokeRect(bedX + bedW - 8, bedY - h * 0.05, 8, bedH + h * 0.05);
+
+        // Corner vertical architectural crease
+        const cornerGrad = ctx.createLinearGradient(cornerX - 45, 0, cornerX + 45, 0);
+        cornerGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        cornerGrad.addColorStop(0.5, 'rgba(2,4,7,0.68)');
+        cornerGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = cornerGrad;
+        ctx.fillRect(cornerX - 45, 0, 90, floorY);
+      }
+
+      // Paint realistic architectural decay details over the room photo (cracks, tattered curtains, cobwebs, mold)
+      function paintArchitecturalHorrorDetails(ctx, w, h) {
+        // 1. Deep jagged wall fractures
+        const drawWallCrack = (startX, startY, length, angle, thickness) => {
+          ctx.save();
+          let cx = startX;
+          let cy = startY;
+          let curAngle = angle;
+          const steps = Math.floor(length / 5);
+
+          for (let i = 0; i < steps; i++) {
+            const t = i / steps;
+            curAngle += (noise2D(cx * 0.04, cy * 0.04) - 0.02) * 0.55;
+            const nx = cx + Math.cos(curAngle) * 5;
+            const ny = cy + Math.sin(curAngle) * 5;
+            const wLine = Math.max(0.4, thickness * (1 - t * 0.82));
+
+            // Dark crevice core
+            ctx.strokeStyle = `rgba(3, 5, 8, ${0.78 * (1 - t * 0.5)})`;
+            ctx.lineWidth = wLine;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(nx, ny);
+            ctx.stroke();
+
+            // Subtle chipped plaster highlight rim
+            ctx.strokeStyle = `rgba(115, 130, 145, ${0.14 * (1 - t)})`;
+            ctx.lineWidth = wLine * 0.6;
+            ctx.beginPath();
+            ctx.moveTo(cx + 1, cy);
+            ctx.lineTo(nx + 1, ny);
+            ctx.stroke();
+
+            // Occasional hairline sub-branch
+            if (i > 6 && i % 17 === 0 && thickness > 1.1) {
+              drawWallCrack(nx, ny, length * 0.34, curAngle + (i % 2 === 0 ? 0.65 : -0.6), thickness * 0.5);
+            }
+            cx = nx;
+            cy = ny;
+          }
+          ctx.restore();
+        };
+
+        drawWallCrack(w * 0.44, h * 0.04, h * 0.44, Math.PI * 0.53, 2.3);
+        drawWallCrack(w * 0.67, h * 0.11, h * 0.36, Math.PI * 0.48, 1.9);
+        drawWallCrack(w * 0.23, h * 0.52, h * 0.24, Math.PI * 0.44, 1.6);
+        drawWallCrack(w * 0.85, h * 0.08, h * 0.33, Math.PI * 0.57, 2.0);
+
+        // 2. Dusty translucent cobwebs strung in corners & ceiling beams
+        const drawCobweb = (ox, oy, radius, startAng, endAng, strands = 9) => {
+          ctx.save();
+          ctx.lineWidth = 0.65;
+          const angles = [];
+          for (let i = 0; i <= strands; i++) {
+            const a = lerp(startAng, endAng, i / strands) + noise2D(i * 3.1, ox * 0.01) * 0.04;
+            angles.push(a);
+            const rLen = radius * (0.82 + noise2D(i * 7.3, oy * 0.01) * 0.25);
+            ctx.strokeStyle = 'rgba(155, 170, 185, 0.14)';
+            ctx.beginPath();
+            ctx.moveTo(ox, oy);
+            ctx.quadraticCurveTo(
+              ox + Math.cos(a) * rLen * 0.5,
+              oy + Math.sin(a) * rLen * 0.5 + 8,
+              ox + Math.cos(a) * rLen,
+              oy + Math.sin(a) * rLen
+            );
+            ctx.stroke();
+          }
+
+          for (let ring = 1; ring <= 7; ring++) {
+            const rf = (ring / 7) * radius * 0.86;
+            ctx.strokeStyle = `rgba(148, 164, 178, ${0.11 - ring * 0.009})`;
+            for (let i = 0; i < angles.length - 1; i++) {
+              const a1 = angles[i];
+              const a2 = angles[i + 1];
+              const x1 = ox + Math.cos(a1) * rf;
+              const y1 = oy + Math.sin(a1) * rf;
+              const x2 = ox + Math.cos(a2) * rf;
+              const y2 = oy + Math.sin(a2) * rf;
+              const midX = (x1 + x2) * 0.5 - Math.cos((a1 + a2) * 0.5) * 4;
+              const midY = (y1 + y2) * 0.5 + 4;
+              ctx.beginPath();
+              ctx.moveTo(x1, y1);
+              ctx.quadraticCurveTo(midX, midY, x2, y2);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        };
+
+        drawCobweb(0, 0, Math.min(w, h) * 0.28, 0.04, Math.PI * 0.47, 10);
+        drawCobweb(w, 0, Math.min(w, h) * 0.32, Math.PI * 0.53, Math.PI * 0.97, 11);
+        drawCobweb(w * 0.72, h * 0.02, Math.min(w, h) * 0.18, Math.PI * 0.22, Math.PI * 0.78, 8);
+
+        // 3. Tattered dark fabric curtain hanging partially torn near the right-side recessed alcove
+        const curtX = w * (viewW < viewH ? 0.56 : 0.63);
+        const curtW = w * 0.085;
+        const curtH = h * 0.74;
+        ctx.save();
+        for (let sx = 0; sx < curtW; sx += 2) {
+          const u = sx / curtW;
+          const fold = Math.sin(u * Math.PI * 6.5) * 0.5 + 0.5;
+          const tearLen = curtH * (0.72 + fbm(u * 9.5, 2.3, 3) * 0.36);
+          const sway = Math.sin(u * 9) * 4;
+          const alpha = (1 - Math.pow(Math.abs(u - 0.5) * 2, 3.2)) * 0.76;
+          const shade = Math.floor(10 + fold * 18);
+          ctx.strokeStyle = `rgba(${shade}, ${shade + 3}, ${shade + 7}, ${alpha})`;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(curtX + sx, 0);
+          ctx.quadraticCurveTo(curtX + sx + sway, tearLen * 0.55, curtX + sx + sway * 1.4, tearLen);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // 4. PHOTOREALISTIC JU-ON / SAINT RHODES HIDDEN GHOST SYNTHESIS
+      //    Permanently baked into the room's dark right-side corner from frame 0.
+      // =========================================================================
+      function bakePhotorealisticGhostIntoRoom(ctx, w, h) {
+        const isPortrait = w < h;
+        ghostAnchor.normX = isPortrait ? 0.73 : 0.78;
+        ghostAnchor.normFaceY = isPortrait ? 0.45 : 0.44;
+
+        const gx = Math.floor(w * ghostAnchor.normX);
+        const faceY = Math.floor(h * ghostAnchor.normFaceY);
+        const scale = clamp(Math.min(w, h) / 900, 0.58, 1.32);
+
+        const headRy = 49 * scale;
+        const bodyTopY = faceY - headRy * 1.38;
+        const bodyBottomY = Math.min(h - 4, Math.floor(faceY + 425 * scale));
+
+        // Slight eerie downward/sideways Ju-on head tilt (4.5 degrees)
+        const tiltAngle = 0.078;
+        const tiltCos = Math.cos(tiltAngle);
+        const tiltSin = Math.sin(tiltAngle);
+
+        ghostAnchor.faceX = gx;
+        ghostAnchor.faceY = faceY;
+        ghostAnchor.faceRadius = headRy * 1.25;
+
+        // Exact inverse-tilted world coordinates of both staring pupils
+        const lxH = -13.6, lyH = -3.4;
+        const rxH = 13.8, ryH = -3.1;
+        ghostAnchor.eyeLeftX = gx + (lxH * tiltCos - lyH * tiltSin) * scale;
+        ghostAnchor.eyeLeftY = faceY + (lxH * tiltSin + lyH * tiltCos) * scale;
+        ghostAnchor.eyeRightX = gx + (rxH * tiltCos - ryH * tiltSin) * scale;
+        ghostAnchor.eyeRightY = faceY + (rxH * tiltSin + ryH * tiltCos) * scale;
+
+        ghostAnchor.bodyHalfW = 78 * scale;
+        ghostAnchor.bodyTopY = bodyTopY;
+        ghostAnchor.bodyBottomY = bodyBottomY;
+
+        // Pass 1: Deep ambient-occlusion corner shadow behind her on the damp plaster wall
+        const wallShadow = ctx.createRadialGradient(
+          gx + 8 * scale, faceY + 130 * scale, 16 * scale,
+          gx + 10 * scale, faceY + 140 * scale, 185 * scale
+        );
+        wallShadow.addColorStop(0, 'rgba(1, 2, 4, 0.90)');
+        wallShadow.addColorStop(0.45, 'rgba(2, 4, 7, 0.64)');
+        wallShadow.addColorStop(1, 'rgba(2, 4, 7, 0)');
+        ctx.fillStyle = wallShadow;
+        ctx.fillRect(gx - 200 * scale, bodyTopY - 40 * scale, 410 * scale, (bodyBottomY - bodyTopY) + 90 * scale);
+
+        // Pass 2: Synthesize the ghost onto an isolated transparent offscreen buffer (ghostLayerCanvas)
+        const regX = Math.max(0, Math.floor(gx - 130 * scale));
+        const regY = Math.max(0, Math.floor(bodyTopY - 24 * scale));
+        const regW = Math.min(w - regX, Math.ceil(260 * scale));
+        const regH = Math.min(h - regY, Math.ceil((bodyBottomY - regY) + 24 * scale));
+
+        if (regW <= 0 || regH <= 0) return;
+
+        ghostAnchor.layerX = regX;
+        ghostAnchor.layerY = regY;
+        ghostAnchor.layerW = regW;
+        ghostAnchor.layerH = regH;
+
+        ghostLayerCanvas.width = regW;
+        ghostLayerCanvas.height = regH;
+        ghostLayerCtx.clearRect(0, 0, regW, regH);
+
+        const imgData = ghostLayerCtx.createImageData(regW, regH);
+        const px = imgData.data;
+
+        for (let ry = 0; ry < regH; ry++) {
+          const wy = regY + ry;
+          for (let rx = 0; rx < regW; rx++) {
+            const wx = regX + rx;
+            const pIdx = (ry * regW + rx) * 4;
+
+            const dxRaw = (wx - gx) / scale;
+            const dyRaw = (wy - faceY) / scale;
+
+            const hx = dxRaw * tiltCos + dyRaw * tiltSin;
+            const hy = -dxRaw * tiltSin + dyRaw * tiltCos;
+
+            let ghostR = 0, ghostG = 0, ghostB = 0, ghostA = 0;
+
+            // -----------------------------------------------------------------
+            // A. FILTHY, DAMP TATTERED GOWN, NECK, CLAVICLES & GAUNT ARMS
+            // -----------------------------------------------------------------
+            if (dyRaw > 30) {
+              const bodyT = (dyRaw - 30) / 388;
+              if (bodyT >= 0 && bodyT <= 1.04) {
+                const shoulderProfile = bodyT < 0.09
+                  ? lerp(15, 62, smoothstep(0, 0.09, bodyT))
+                  : 62 + Math.sin(bodyT * 4.2) * 5 + bodyT * 18;
+
+                const clothWave = fbm(dxRaw * 0.065, dyRaw * 0.022, 4) * 9.5;
+                const halfWidth = shoulderProfile + clothWave;
+                const absDx = Math.abs(dxRaw - Math.sin(bodyT * 2.5) * 3.5);
+
+                if (absDx < halfWidth) {
+                  const neckZone = dyRaw < 74 && Math.abs(dxRaw) < (24 - (dyRaw - 30) * 0.14);
+                  if (neckZone) {
+                    const tendon = Math.exp(-Math.pow(Math.abs(dxRaw) - 8.5, 2) / 14) * 0.24;
+                    const clavicle = Math.exp(-Math.pow(dyRaw - 64, 2) / 15) * 0.28;
+                    const skinTex = fbm(dxRaw * 0.35, dyRaw * 0.35, 3) * 0.12;
+                    const cyl = Math.sqrt(Math.max(0, 1 - Math.pow(dxRaw / 26, 2)));
+                    const lum = clamp((0.28 + cyl * 0.34 + tendon + clavicle + skinTex) * 0.74, 0.04, 0.66);
+                    ghostR = lum * 172;
+                    ghostG = lum * 184;
+                    ghostB = lum * 196;
+                    ghostA = smoothstep(halfWidth, halfWidth - 4, absDx);
+                  } else {
+                    const fold = Math.sin(dxRaw * 0.26 + fbm(dxRaw * 0.05, dyRaw * 0.03, 3) * 4.2);
+                    const fineWeave = noise2D(dxRaw * 1.8, dyRaw * 1.8) * 0.06;
+                    const stains = fbm(dxRaw * 0.045 + 11.2, dyRaw * 0.038 + 5.7, 4);
+                    const rotDarkening = smoothstep(0.40, 0.98, bodyT) * 0.64 + clamp(stains * 0.55, -0.2, 0.36);
+                    const edgeCyl = Math.sqrt(Math.max(0.05, 1 - Math.pow(absDx / halfWidth, 1.7)));
+
+                    const raggedHem = 0.88 + fbm(dxRaw * 0.18, 9.1, 3) * 0.16;
+                    const hemAlpha = 1 - smoothstep(raggedHem - 0.12, raggedHem + 0.03, bodyT);
+
+                    let dressLum = (0.35 + fold * 0.11 + fineWeave) * edgeCyl * (1 - rotDarkening);
+                    dressLum = clamp(dressLum, 0.025, 0.54);
+
+                    ghostR = dressLum * 158;
+                    ghostG = dressLum * 170;
+                    ghostB = dressLum * 184;
+                    ghostA = hemAlpha * smoothstep(halfWidth, halfWidth - 5.5, absDx);
+
+                    // Gaunt corpse-pale hands & dirt-stained bony fingers hanging rigidly
+                    if (dyRaw > 188 && dyRaw < 252 && absDx > 42 && absDx < 63) {
+                      const handLocalX = (absDx - 43) / 18;
+                      const fingerGrooves = Math.abs(Math.sin(handLocalX * Math.PI * 3.8));
+                      const fingerLen = 236 + Math.sin(handLocalX * Math.PI) * 14;
+                      if (dyRaw < fingerLen) {
+                        const dirtTip = smoothstep(fingerLen - 14, fingerLen, dyRaw) * 0.68;
+                        const handLum = clamp((0.38 * fingerGrooves + 0.12) * (1 - dirtTip), 0.03, 0.50);
+                        ghostR = handLum * 168;
+                        ghostG = handLum * 179;
+                        ghostB = handLum * 191;
+                        ghostA = Math.max(ghostA, 0.95);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // -----------------------------------------------------------------
+            // B. SCULPTED 3D GAUNT HORROR FACE & JU-ON SANPAKU PALE GAZE
+            // -----------------------------------------------------------------
+            const jawTaper = hy > 0
+              ? 1.0 - smoothstep(4, 48, hy) * 0.37 - Math.exp(-Math.pow((hy - 24) / 13, 2)) * 0.10
+              : 1.0 - smoothstep(-10, -48, hy) * 0.12;
+            const faceHalfW = 36.5 * jawTaper;
+            const faceNormDist = Math.sqrt(Math.pow(hx / Math.max(8, faceHalfW), 2) + Math.pow(hy / 48.5, 2));
+
+            if (faceNormDist < 1.03) {
+              const faceMask = smoothstep(1.03, 0.93, faceNormDist);
+              let z = Math.sqrt(Math.max(0.02, 1.0 - Math.min(0.98, faceNormDist * faceNormDist)));
+
+              const leftEyeDx = (hx + 13.6) / 9.4;
+              const leftEyeDy = (hy + 3.4) / 7.0;
+              const leftSocketDist2 = leftEyeDx * leftEyeDx + leftEyeDy * leftEyeDy;
+
+              const rightEyeDx = (hx - 13.8) / 9.6;
+              const rightEyeDy = (hy + 3.1) / 7.2;
+              const rightSocketDist2 = rightEyeDx * rightEyeDx + rightEyeDy * rightEyeDy;
+
+              z -= Math.exp(-leftSocketDist2 * 1.25) * 0.40 + Math.exp(-rightSocketDist2 * 1.25) * 0.40;
+
+              const cheekBone = (Math.exp(-Math.pow((Math.abs(hx) - 21) / 8, 2) - Math.pow((hy - 9) / 7, 2))) * 0.16;
+              const hollowCheek = (Math.exp(-Math.pow((Math.abs(hx) - 19) / 8, 2) - Math.pow((hy - 23) / 10, 2))) * 0.24;
+              z += cheekBone - hollowCheek;
+
+              const noseBridge = Math.exp(-Math.pow(hx / 4.1, 2)) * smoothstep(-14, 4, hy) * (1 - smoothstep(11, 18, hy)) * 0.25;
+              const noseTip = Math.exp(-Math.pow(hx / 5.3, 2) - Math.pow((hy - 12.5) / 4.5, 2)) * 0.19;
+              z += noseBridge + noseTip;
+
+              const brow = Math.exp(-Math.pow((hy + 12.5) / 3.8, 2)) * smoothstep(28, 6, Math.abs(hx)) * 0.12;
+              z += brow;
+
+              const pores = noise2D(hx * 2.4, hy * 2.4) * 0.045;
+              const lividity = fbm(hx * 0.16 + 3.1, hy * 0.16 - 1.7, 4) * 0.16;
+              const tearStreakL = Math.exp(-Math.pow((hx + 13.5 + Math.sin(hy * 0.22) * 1.2) / 2.1, 2)) * smoothstep(-1, 35, hy) * 0.28;
+              const tearStreakR = Math.exp(-Math.pow((hx - 14.0 + Math.cos(hy * 0.19) * 1.1) / 1.9, 2)) * smoothstep(-1, 31, hy) * 0.25;
+              const mouthBlood = Math.exp(-Math.pow((hx - 6.8) / 1.6, 2)) * smoothstep(28, 43, hy) * (1 - smoothstep(41, 46, hy)) * 0.34;
+
+              const bruise = Math.exp(-leftSocketDist2 * 0.72) * 0.74 + Math.exp(-rightSocketDist2 * 0.72) * 0.74;
+
+              let skinLum = (0.17 + z * 0.68 + pores - lividity * 0.48) * (1 - bruise) * (1 - tearStreakL - tearStreakR - mouthBlood);
+              const nostrils = Math.exp(-Math.pow((Math.abs(hx) - 3.3) / 1.8, 2) - Math.pow((hy - 15.2) / 1.5, 2));
+              skinLum *= (1 - nostrils * 0.88);
+
+              // Parted dark cracked horror mouth
+              const mouthWidth = 11.8;
+              const mx = hx / mouthWidth;
+              if (Math.abs(mx) < 1.15 && hy > 21 && hy < 37) {
+                const upperLipY = 25.3 + Math.pow(mx, 2) * 2.2;
+                const lowerLipY = 31.1 - Math.pow(mx, 2) * 2.8;
+                if (hy > upperLipY && hy < lowerLipY && Math.abs(mx) < 0.92) {
+                  const toothHint = (hy < upperLipY + 1.9 && Math.abs(mx) < 0.62)
+                    ? (0.17 * Math.abs(Math.cos(hx * 1.45)))
+                    : 0.012;
+                  skinLum = toothHint;
+                } else {
+                  const lipDist = Math.min(Math.abs(hy - upperLipY), Math.abs(hy - lowerLipY));
+                  if (lipDist < 2.6 && Math.abs(mx) < 1.02) {
+                    const cracks = Math.abs(noise2D(hx * 3.8, hy * 0.8)) * 0.24;
+                    skinLum = skinLum * (0.40 + cracks);
+                  }
+                }
+              }
+
+              skinLum = clamp(skinLum, 0.015, 0.88);
+
+              let fR = skinLum * 190;
+              let fG = skinLum * 200;
+              let fB = skinLum * 213;
+
+              // UNBLINKING WIDE SANPAKU JU-ON HORROR EYES
+              const renderEye = (ex, ey) => {
+                const eDistX = ex / 7.7;
+                const upperLid = -4.0 + Math.pow(eDistX, 2) * 3.7;
+                const lowerLid = 3.9 - Math.pow(eDistX, 2) * 3.3;
+                if (Math.abs(eDistX) < 1.0 && ey > upperLid && ey < lowerLid) {
+                  const lidEdge = Math.min(ey - upperLid, lowerLid - ey);
+                  const lidAO = smoothstep(0, 1.2, lidEdge);
+
+                  const scleraSphere = Math.sqrt(Math.max(0.18, 1 - eDistX * eDistX * 0.72));
+                  let eR = 186 * scleraSphere * lidAO;
+                  let eG = 194 * scleraSphere * lidAO;
+                  let eB = 206 * scleraSphere * lidAO;
+
+                  // Stark abyssal black iris surrounded by exposed pallid sclera
+                  const irisDist = Math.sqrt(ex * ex + (ey + 0.15) * (ey + 0.15));
+                  if (irisDist < 3.05) {
+                    const irisEdge = smoothstep(3.05, 2.35, irisDist);
+                    const deadRing = irisDist > 1.85 ? 0.07 : 0.01;
+                    eR = lerp(eR, deadRing * 150, irisEdge);
+                    eG = lerp(eG, deadRing * 165, irisEdge);
+                    eB = lerp(eB, deadRing * 185, irisEdge);
+                  }
+
+                  const spec = Math.exp(-(Math.pow(ex + 0.95, 2) + Math.pow(ey + 1.05, 2)) / 0.5);
+                  eR = clamp(eR + spec * 185, 0, 245);
+                  eG = clamp(eG + spec * 196, 0, 250);
+                  eB = clamp(eB + spec * 212, 0, 255);
+
+                  fR = eR;
+                  fG = eG;
+                  fB = eB;
+                }
+              };
+
+              renderEye(hx + 13.6, hy + 3.4);
+              renderEye(hx - 13.8, hy + 3.1);
+
+              ghostR = lerp(ghostR, fR, faceMask);
+              ghostG = lerp(ghostG, fG, faceMask);
+              ghostB = lerp(ghostB, fB, faceMask);
+              ghostA = Math.max(ghostA, faceMask);
+            }
+
+            // -----------------------------------------------------------------
+            // C. DENSE SCALP & CROWN MASS OF MATTED BLACK HAIR
+            // -----------------------------------------------------------------
+            const crownDist = Math.sqrt(Math.pow(hx / 43.5, 2) + Math.pow((hy + 13) / 46.5, 2));
+            if (crownDist < 1.04 && hy < -13 + Math.abs(hx) * 0.58) {
+              const crownAlpha = smoothstep(1.04, 0.87, crownDist);
+              const sheen = Math.max(0, noise2D(hx * 1.6, hy * 0.4)) * 15;
+              ghostR = lerp(ghostR, 6 + sheen * 0.7, crownAlpha);
+              ghostG = lerp(ghostG, 8 + sheen * 0.85, crownAlpha);
+              ghostB = lerp(ghostB, 12 + sheen, crownAlpha);
+              ghostA = Math.max(ghostA, crownAlpha);
+            }
+
+            if (ghostA > 0.004) {
+              px[pIdx] = clamp(Math.round(ghostR), 0, 255);
+              px[pIdx + 1] = clamp(Math.round(ghostG), 0, 255);
+              px[pIdx + 2] = clamp(Math.round(ghostB), 0, 255);
+              px[pIdx + 3] = clamp(Math.round(ghostA * 255), 0, 255);
+            }
+          }
+        }
+
+        ghostLayerCtx.putImageData(imgData, 0, 0);
+
+        // Pass 3: 1,500 individual wet, tangled black Ju-on hair strands rooted from scalp part & cascading down
+        ghostLayerCtx.save();
+        let hSeed = 90217;
+        const rand = () => {
+          hSeed = (hSeed * 1664525 + 1013904223) >>> 0;
+          return hSeed / 4294967296;
+        };
+
+        const localGx = gx - regX;
+        const localFaceY = faceY - regY;
+        const totalStrands = 1500;
+
+        for (let i = 0; i < totalStrands; i++) {
+          const u = rand() * 2 - 1;
+          const isFrontLock = rand() < 0.35;
+          const side = u < 0 ? -1 : 1;
+
+          // Root near center-top scalp part and drape outward over temples & down past shoulders
+          const rootX = localGx + (rand() - 0.5) * 14 * scale;
+          const rootY = localFaceY - (46 + rand() * 6) * scale;
+
+          let templeX;
+          if (!isFrontLock) {
+            templeX = localGx + side * (23 + Math.pow(rand(), 0.72) * 22) * scale;
+          } else {
+            const r = rand();
+            if (r < 0.62) {
+              // Tangled wet locks partially veiling left forehead/eye with eerie gaps
+              templeX = localGx + (-27 + rand() * 21) * scale;
+            } else if (r < 0.79) {
+              // Sparse damp wisps over center forehead
+              templeX = localGx + (-4 + rand() * 8.5) * scale;
+            } else {
+              // Outer right cheek locks leaving right staring eye piercingly clear
+              templeX = localGx + (24 + rand() * 17) * scale;
+            }
+          }
+
+          const length = isFrontLock
+            ? (64 + rand() * 112) * scale
+            : (145 + rand() * 170) * scale;
+
+          const strandLum = rand() < 0.10 ? (16 + rand() * 14) : (3 + rand() * 7);
+          const alpha = isFrontLock ? (0.50 + rand() * 0.42) : (0.76 + rand() * 0.24);
+
+          ghostLayerCtx.strokeStyle = `rgba(${Math.floor(strandLum * 0.85)}, ${Math.floor(strandLum * 0.95)}, ${Math.floor(strandLum * 1.15)}, ${alpha.toFixed(3)})`;
+          ghostLayerCtx.lineWidth = (0.55 + rand() * 1.15) * scale;
+
+          const endDrift = (rand() - 0.5) * 20 * scale;
+
+          ghostLayerCtx.beginPath();
+          ghostLayerCtx.moveTo(rootX, rootY);
+          ghostLayerCtx.bezierCurveTo(
+            templeX, localFaceY - 22 * scale,
+            templeX + endDrift * 0.45, localFaceY + length * 0.45,
+            templeX + endDrift, localFaceY + length
+          );
+          ghostLayerCtx.stroke();
+        }
+        ghostLayerCtx.restore();
+
+        // Match cold darkroom gamma & fine silver-halide film grain directly on ghostLayerCanvas
+        const gFinal = ghostLayerCtx.getImageData(0, 0, regW, regH);
+        const gd = gFinal.data;
+        for (let gy = 0; gy < regH; gy++) {
+          for (let gxLocal = 0; gxLocal < regW; gxLocal++) {
+            const idx = (gy * regW + gxLocal) * 4;
+            if (gd[idx + 3] > 0) {
+              const r = gd[idx] / 255;
+              const g = gd[idx + 1] / 255;
+              const b = gd[idx + 2] / 255;
+              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+              const curved = Math.pow(clamp(lum, 0, 1), 1.18) * 0.92;
+              const grain = (PERM[((regX + gxLocal) * 7 + (regY + gy) * 13) & 511] / 255 - 0.5) * 0.036;
+              const v = clamp(curved + grain, 0.008, 0.94);
+              gd[idx] = clamp(Math.round(lerp(r * 0.72, v * 0.84, 0.78) * 255), 2, 236);
+              gd[idx + 1] = clamp(Math.round(lerp(g * 0.80, v * 0.92, 0.78) * 255), 3, 244);
+              gd[idx + 2] = clamp(Math.round(lerp(b * 0.88, v * 1.03, 0.78) * 255), 5, 252);
+            }
+          }
+        }
+        ghostLayerCtx.putImageData(gFinal, 0, 0);
+
+        // Build soft dark silhouette shadow buffer for subtle real-time flashlight directional shadow
+        ghostShadowCanvas.width = regW;
+        ghostShadowCanvas.height = regH;
+        ghostShadowCtx.clearRect(0, 0, regW, regH);
+        ghostShadowCtx.filter = `blur(${Math.max(4, Math.round(7 * scale))}px)`;
+        ghostShadowCtx.drawImage(ghostLayerCanvas, 0, 0);
+        ghostShadowCtx.filter = 'none';
+        ghostShadowCtx.globalCompositeOperation = 'source-in';
+        ghostShadowCtx.fillStyle = 'rgba(1, 2, 4, 0.58)';
+        ghostShadowCtx.fillRect(0, 0, regW, regH);
+        ghostShadowCtx.globalCompositeOperation = 'source-over';
+
+        // Permanently composite the ghost figure directly into the master room scene
+        ctx.drawImage(ghostLayerCanvas, regX, regY);
+      }
+
+      // Apply unified cold 35mm darkroom color grading & organic silver-halide grain across ENTIRE scene
+      // so room walls, decayed furniture, cobwebs, and the hidden ghost share identical film texture
+      function applyUnifiedCinemaHorrorGrade(ctx, w, h) {
+        try {
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const d = imgData.data;
+
+          for (let y = 0; y < h; y++) {
+            const vy = (y / h) - 0.5;
+            for (let x = 0; x < w; x++) {
+              const vx = (x / w) - 0.5;
+              const i = (y * w + x) * 4;
+
+              const r = d[i] / 255;
+              const g = d[i + 1] / 255;
+              const b = d[i + 2] / 255;
+
+              // Desaturate warm tones completely -> dark grey, charcoal & muted cold steel-blue
+              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+              const curved = Math.pow(clamp(lum, 0, 1), 1.24) * 0.88;
+
+              // Subtle natural room corner falloff
+              const vig = clamp(1.06 - (vx * vx * 0.72 + vy * vy * 0.85), 0.38, 1.0);
+
+              // Fine photographic film grain
+              const grain = (PERM[(x * 7 + y * 13) & 511] / 255 - 0.5) * 0.038;
+              const v = clamp(curved * vig + grain, 0.008, 0.94);
+
+              // Cold slate / muted blue-grey horror palette (zero purple, zero warm orange)
+              const coldR = lerp(r * 0.65, v * 0.83, 0.82);
+              const coldG = lerp(g * 0.75, v * 0.91, 0.82);
+              const coldB = lerp(b * 0.85, v * 1.03, 0.82);
+
+              d[i] = clamp(Math.round(coldR * 255), 2, 235);
+              d[i + 1] = clamp(Math.round(coldG * 255), 3, 244);
+              d[i + 2] = clamp(Math.round(coldB * 255), 5, 252);
+            }
+          }
+          ctx.putImageData(imgData, 0, 0);
+        } catch (_corsErr) {
+          // Safe GPU filter fallback if strict browser privacy taints external image canvas
+          ctx.save();
+          ctx.globalCompositeOperation = 'saturation';
+          ctx.fillStyle = 'hsl(210, 12%, 50%)';
+          ctx.fillRect(0, 0, w, h);
+          ctx.globalCompositeOperation = 'multiply';
+          ctx.fillStyle = 'rgb(165, 184, 204)';
+          ctx.fillRect(0, 0, w, h);
+          ctx.restore();
+        }
+
+        // Pre-build high-contrast stark cold-halogen surge buffer for the sudden flashlight shock
+        starkCanvas.width = w;
+        starkCanvas.height = h;
+        starkCtx.filter = 'contrast(1.38) brightness(1.22) saturate(0.65)';
+        starkCtx.drawImage(sceneCanvas, 0, 0);
+        starkCtx.filter = 'none';
+      }
+
+      function rebuildMasterRoomScene() {
+        viewW = window.innerWidth;
+        viewH = window.innerHeight;
+        dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+
+        const cw = Math.max(1, Math.floor(viewW * dpr));
+        const ch = Math.max(1, Math.floor(viewH * dpr));
+
+        mainCanvas.width = cw;
+        mainCanvas.height = ch;
+        sceneCanvas.width = cw;
+        sceneCanvas.height = ch;
+
+        sceneCtx.save();
+
+        // 1. Base room: real urban-exploration decayed room photo if loaded, else procedural abandoned room
+        if (loadedTextures.roomPrimary) {
+          const img = loadedTextures.roomPrimary;
+          const imgAspect = img.width / img.height;
+          const canvasAspect = cw / ch;
+          let drawW, drawH, drawX, drawY;
+
+          if (canvasAspect > imgAspect) {
+            drawW = cw;
+            drawH = cw / imgAspect;
+            drawX = 0;
+            drawY = (ch - drawH) * 0.52;
+          } else {
+            drawH = ch;
+            drawW = ch * imgAspect;
+            // Bias slightly toward right side on narrow screens so recessed wall & furniture both frame well
+            drawX = (cw - drawW) * 0.58;
+            drawY = 0;
+          }
+
+          sceneCtx.drawImage(img, drawX, drawY, drawW, drawH);
+
+          // Blend peeling damp plaster decay texture in multiply/soft-light for extra gritty realism
+          if (loadedTextures.wallDecay) {
+            sceneCtx.globalAlpha = 0.34;
+            sceneCtx.globalCompositeOperation = 'multiply';
+            sceneCtx.drawImage(loadedTextures.wallDecay, 0, 0, cw, ch);
+            sceneCtx.globalCompositeOperation = 'source-over';
+            sceneCtx.globalAlpha = 1.0;
+          }
+
+          // Deepen right-hand alcove shadow naturally so the corner feels recessed & foreboding
+          const alcoveGrad = sceneCtx.createLinearGradient(cw * 0.58, 0, cw, 0);
+          alcoveGrad.addColorStop(0, 'rgba(4, 7, 11, 0)');
+          alcoveGrad.addColorStop(0.6, 'rgba(4, 7, 11, 0.42)');
+          alcoveGrad.addColorStop(1, 'rgba(3, 5, 8, 0.62)');
+          sceneCtx.fillStyle = alcoveGrad;
+          sceneCtx.fillRect(cw * 0.58, 0, cw * 0.42, ch);
+        } else {
+          paintProceduralAbandonedRoomBase(sceneCtx, cw, ch);
+        }
+
+        // 2. Cracks, cobwebs, tattered curtain
+        paintArchitecturalHorrorDetails(sceneCtx, cw, ch);
+
+        // 3. Permanently embed the hidden Ju-on ghost figure into the dark room corner
+        bakePhotorealisticGhostIntoRoom(sceneCtx, cw, ch);
+
+        // 4. Unified dark grey / muted cold-blue horror film color grade & silver-halide grain
+        applyUnifiedCinemaHorrorGrade(sceneCtx, cw, ch);
+
+        sceneCtx.restore();
+      }
+
+      // =========================================================================
+      // 5. FLOATING AIRBORNE DUST MOTES (VISIBLE ONLY INSIDE THE FLASHLIGHT BEAM)
+      // =========================================================================
+      const DUST_COUNT = 145;
+      const dustParticles = [];
+
+      function initDustParticles() {
+        dustParticles.length = 0;
+        for (let i = 0; i < DUST_COUNT; i++) {
+          const depth = Math.random(); // 0 = tiny crisp speck, 1 = soft out-of-focus foreground bokeh dust
+          dustParticles.push({
+            x: Math.random(),
+            y: Math.random(),
+            vx: (Math.random() - 0.5) * (0.008 + depth * 0.014),
+            vy: (-0.004 - Math.random() * 0.011) * (0.5 + depth),
+            radius: depth > 0.86 ? (2.4 + Math.random() * 3.4) : (0.65 + Math.random() * 1.45),
+            alpha: depth > 0.86 ? (0.08 + Math.random() * 0.11) : (0.18 + Math.random() * 0.34),
+            phase: Math.random() * Math.PI * 2,
+            blurry: depth > 0.86
+          });
+        }
+      }
+
+      // =========================================================================
+      // 6. INTERACTIVE FLASHLIGHT STATE & GHOST REVEAL SYNCHRONIZATION
+      // =========================================================================
+      const flashlight = {
+        active: false,          // Starts completely dark until mouse moves or touch starts
+        power: 0,               // Smooth 0..1 filament brightness
+        targetX: viewW * 0.28,
+        targetY: viewH * 0.52,
+        x: viewW * 0.28,
+        y: viewH * 0.52,
+        revealTriggered: false,
+        lastAwayTimestamp: 0,
+        shockTimer: 0,          // >0 during synchronized reveal filament stutter/surge
+        shakeX: 0,
+        shakeY: 0
+      };
+
+      function activateFlashlightAt(clientX, clientY, snapImmediately = false) {
+        flashlight.targetX = clientX;
+        flashlight.targetY = clientY;
+        if (!flashlight.active || snapImmediately) {
+          flashlight.x = clientX;
+          flashlight.y = clientY;
+        }
+        flashlight.active = true;
+      }
+
+      // Desktop mouse controls
+      window.addEventListener('mousemove', (e) => {
+        activateFlashlightAt(e.clientX, e.clientY, !flashlight.active);
+      }, { passive: true });
+
+      document.addEventListener('mouseleave', () => {
+        flashlight.active = false;
+      });
+
+      // Mobile touch controls
+      const stageEl = document.getElementById('room-stage');
+      stageEl.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches.length > 0) {
+          const t = e.touches[0];
+          activateFlashlightAt(t.clientX, t.clientY, true);
+        }
+        ensureAudioStartedOnFirstInteraction();
+      }, { passive: true });
+
+      stageEl.addEventListener('touchmove', (e) => {
+        if (e.touches && e.touches.length > 0) {
+          const t = e.touches[0];
+          activateFlashlightAt(t.clientX, t.clientY, false);
+        }
+      }, { passive: true });
+
+      stageEl.addEventListener('touchend', () => {
+        // Keep beam lingered briefly or gently dim when finger lifts
+        flashlight.active = false;
+      }, { passive: true });
+
+      // Sound Toggle & Browser Autoplay First-Click Activation
+      const soundBtn = document.getElementById('sound-toggle');
+      const soundLabel = document.getElementById('sound-label');
+      const iconMuted = document.getElementById('icon-muted');
+      const iconUnmuted = document.getElementById('icon-unmuted');
+      const audioHint = document.getElementById('audio-hint');
+      let firstClickHandled = false;
+
+      function syncSoundUI() {
+        const playing = soundEngine.isInitialized && !soundEngine.isMuted;
+        soundLabel.textContent = playing ? 'Sound On' : 'Sound Off';
+        iconMuted.style.display = playing ? 'none' : 'block';
+        iconUnmuted.style.display = playing ? 'block' : 'none';
+        if (playing) {
+          audioHint.classList.add('hidden-hint');
+        }
+      }
+
+      function ensureAudioStartedOnFirstInteraction() {
+        if (!firstClickHandled) {
+          firstClickHandled = true;
+          soundEngine.init();
+          soundEngine.setMuted(false);
+          syncSoundUI();
+        }
+      }
+
+      window.addEventListener('pointerdown', (e) => {
+        if (e.target && e.target.closest('#sound-toggle')) return;
+        ensureAudioStartedOnFirstInteraction();
+      });
+
+      soundBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!soundEngine.isInitialized) {
+          firstClickHandled = true;
+          soundEngine.init();
+          soundEngine.setMuted(false);
+        } else {
+          firstClickHandled = true;
+          soundEngine.setMuted(!soundEngine.isMuted);
+        }
+        syncSoundUI();
+      });
+
+      // =========================================================================
+      // 7. REAL-TIME 60FPS HORROR FLASHLIGHT RENDER LOOP
+      // =========================================================================
+      let lastTime = performance.now();
+      let hasHadPrimaryReveal = false;
+
+      function renderFrame(now) {
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+        const timeSec = now * 0.001;
+
+        const cw = mainCanvas.width;
+        const ch = mainCanvas.height;
+
+        // 1. Completely pitch-black room baseline (#010204)
+        mainCtx.fillStyle = '#010204';
+        mainCtx.fillRect(0, 0, cw, ch);
+
+        // Smooth filament power envelope
+        const targetPower = flashlight.active ? 1.0 : 0.0;
+        flashlight.power += (targetPower - flashlight.power) * Math.min(1, dt * (flashlight.active ? 9.5 : 4.5));
+
+        if (flashlight.power > 0.004) {
+          // Smooth responsive wrist tracking + subtle organic hand tremor in the dark
+          const followRate = Math.min(1, dt * 16.5);
+          flashlight.x += (flashlight.targetX - flashlight.x) * followRate;
+          flashlight.y += (flashlight.targetY - flashlight.y) * followRate;
+
+          const handSwayX = Math.sin(timeSec * 1.9) * 1.6 + Math.cos(timeSec * 4.3) * 0.6;
+          const handSwayY = Math.cos(timeSec * 1.5) * 1.6 + Math.sin(timeSec * 3.7) * 0.6;
+
+          const bx = (flashlight.x + handSwayX + flashlight.shakeX) * dpr;
+          const by = (flashlight.y + handSwayY + flashlight.shakeY) * dpr;
+
+          // Responsive optical beam radius
+          const baseRadiusCss = clamp(Math.min(viewW, viewH) * 0.255, 138, 255);
+          const outerRadius = baseRadiusCss * dpr;
+
+          // -------------------------------------------------------------------
+          // CHECK PROXIMITY & EXACT REVEAL OVER THE HIDDEN GHOST
+          // -------------------------------------------------------------------
+          const distToFace = Math.hypot(bx - ghostAnchor.faceX, by - ghostAnchor.faceY);
+          const clampedBodyY = clamp(by, ghostAnchor.bodyTopY, ghostAnchor.bodyBottomY);
+          const distToBody = Math.hypot(bx - ghostAnchor.faceX, by - clampedBodyY);
+
+          // Proximity tension (0 far away -> 1 right over her face)
+          const proximity01 = clamp(1 - distToFace / (outerRadius * 2.35), 0, 1);
+          soundEngine.updateProximity(proximity01 * flashlight.power);
+
+          // Exact Ghost Reveal Detection: beam hotspot/inner corona illuminates her face
+          const revealThreshold = outerRadius * 0.66 + ghostAnchor.faceRadius * 0.45;
+          const isFaceIlluminated = flashlight.power > 0.45 && distToFace < revealThreshold;
+
+          if (isFaceIlluminated) {
+            if (!flashlight.revealTriggered) {
+              flashlight.revealTriggered = true;
+              flashlight.shockTimer = 0.52; // 520ms realistic bulb panic stutter & stark cold clarity
+              soundEngine.triggerGhostRevealShock(!hasHadPrimaryReveal);
+              hasHadPrimaryReveal = true;
+            }
+          } else if (distToFace > outerRadius * 1.45 && distToBody > outerRadius * 1.15) {
+            if (flashlight.revealTriggered) {
+              if (flashlight.lastAwayTimestamp === 0) {
+                flashlight.lastAwayTimestamp = now;
+              } else if (now - flashlight.lastAwayTimestamp > 9500) {
+                // Re-arm surprise sting if visitor explores elsewhere for ~10s and returns to her corner
+                flashlight.revealTriggered = false;
+                flashlight.lastAwayTimestamp = 0;
+              }
+            }
+          } else {
+            flashlight.lastAwayTimestamp = 0;
+          }
+
+          // Update realistic startle micro-tremor & bulb filament voltage flicker
+          let bulbFlicker = 0.97 + noise2D(timeSec * 6.5, 1.2) * 0.03;
+          let starkSurgeMix = 0;
+
+          if (flashlight.shockTimer > 0) {
+            flashlight.shockTimer = Math.max(0, flashlight.shockTimer - dt);
+            const sNorm = flashlight.shockTimer / 0.52;
+            // Realistic high-voltage filament stutter (never reveals outside beam!)
+            const stutter = Math.sin(now * 0.095) * Math.cos(now * 0.061);
+            bulbFlicker = stutter > -0.25 ? (1.06 + sNorm * 0.14) : 0.28;
+            starkSurgeMix = clamp(sNorm * 0.85, 0, 0.85);
+            flashlight.shakeX = (Math.random() - 0.5) * 4.2 * sNorm;
+            flashlight.shakeY = (Math.random() - 0.5) * 4.2 * sNorm;
+          } else {
+            // Subtle uneasy paranormal micro-flicker if keeping the flashlight pointed right at her
+            if (isFaceIlluminated && Math.random() < 0.045) {
+              bulbFlicker *= 0.76 + Math.random() * 0.2;
+            }
+            flashlight.shakeX *= 0.8;
+            flashlight.shakeY *= 0.8;
+          }
+
+          const effectiveAlpha = clamp(flashlight.power * bulbFlicker, 0, 1);
+
+          // -------------------------------------------------------------------
+          // RENDER LOCAL CIRCULAR FLASHLIGHT BEAM WITH NATURAL OPTICAL FALLOFF
+          // -------------------------------------------------------------------
+          const diam = Math.ceil(outerRadius * 2 + 4);
+          if (beamBuffer.width !== diam || beamBuffer.height !== diam) {
+            beamBuffer.width = diam;
+            beamBuffer.height = diam;
+          }
+
+          const left = Math.floor(bx - diam * 0.5);
+          const top = Math.floor(by - diam * 0.5);
+          const localCx = bx - left;
+          const localCy = by - top;
+
+          beamCtx.globalCompositeOperation = 'source-over';
+          beamCtx.clearRect(0, 0, diam, diam);
+
+          // Copy only the illuminated patch from the pre-baked room+ghost master canvas
+          beamCtx.drawImage(
+            sceneCanvas,
+            left, top, diam, diam,
+            0, 0, diam, diam
+          );
+
+          // Subtle physical flashlight-angle wall shadow behind the motionless ghost
+          if (distToBody < outerRadius * 1.35 && ghostAnchor.layerW > 0) {
+            const shadowShiftX = clamp((ghostAnchor.faceX - bx) / (outerRadius * 1.1), -1, 1) * 13 * dpr;
+            const shadowShiftY = clamp((ghostAnchor.faceY - by) / (outerRadius * 1.1), -1, 1) * 9 * dpr;
+            const drawGx = ghostAnchor.layerX - left;
+            const drawGy = ghostAnchor.layerY - top;
+
+            beamCtx.save();
+            beamCtx.globalAlpha = 0.48;
+            beamCtx.drawImage(ghostShadowCanvas, drawGx + shadowShiftX, drawGy + shadowShiftY);
+            beamCtx.globalAlpha = 0.88;
+            beamCtx.drawImage(ghostLayerCanvas, drawGx, drawGy);
+            beamCtx.restore();
+          }
+
+          // During the reveal shock, blend crisp high-contrast cold halogen detail inside the beam
+          if (starkSurgeMix > 0.01) {
+            beamCtx.globalAlpha = starkSurgeMix;
+            beamCtx.drawImage(
+              starkCanvas,
+              left, top, diam, diam,
+              0, 0, diam, diam
+            );
+            beamCtx.globalAlpha = 1.0;
+          }
+
+          // Subtle optical reflector ring modulation (realistic flashlight lens texture)
+          const ringGrad = beamCtx.createRadialGradient(localCx, localCy, 0, localCx, localCy, outerRadius);
+          ringGrad.addColorStop(0.0, 'rgba(218, 232, 248, 0.11)');
+          ringGrad.addColorStop(0.28, 'rgba(185, 205, 226, 0.04)');
+          ringGrad.addColorStop(0.46, 'rgba(10, 15, 22, 0.09)');
+          ringGrad.addColorStop(0.56, 'rgba(175, 196, 218, 0.05)');
+          ringGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+          beamCtx.fillStyle = ringGrad;
+          beamCtx.fillRect(0, 0, diam, diam);
+
+          // Dynamic wet corneal glint in the ghost's staring eyes ONLY when the beam illuminates her face
+          if (distToFace < outerRadius * 0.95) {
+            const glintIntensity = smoothstep(outerRadius * 0.95, outerRadius * 0.3, distToFace) * 0.88;
+            const angX = clamp((bx - ghostAnchor.faceX) / outerRadius, -1, 1) * 1.6 * dpr;
+            const angY = clamp((by - ghostAnchor.faceY) / outerRadius, -1, 1) * 1.3 * dpr;
+
+            const drawEyeGlint = (worldEyeX, worldEyeY) => {
+              const ex = worldEyeX - left + angX;
+              const ey = worldEyeY - top + angY;
+              if (ex > 0 && ex < diam && ey > 0 && ey < diam) {
+                const g = beamCtx.createRadialGradient(ex, ey, 0, ex, ey, 3.0 * dpr);
+                g.addColorStop(0, `rgba(238, 247, 255, ${glintIntensity})`);
+                g.addColorStop(0.45, `rgba(172, 198, 224, ${glintIntensity * 0.36})`);
+                g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                beamCtx.fillStyle = g;
+                beamCtx.beginPath();
+                beamCtx.arc(ex, ey, 3.0 * dpr, 0, Math.PI * 2);
+                beamCtx.fill();
+              }
+            };
+
+            drawEyeGlint(ghostAnchor.eyeLeftX, ghostAnchor.eyeLeftY);
+            drawEyeGlint(ghostAnchor.eyeRightX, ghostAnchor.eyeRightY);
+          }
+
+          // Apply physically-inspired inverse-square soft flashlight edge mask
+          // Everything outside outerRadius becomes 100% transparent -> pure pitch black room!
+          beamCtx.globalCompositeOperation = 'destination-in';
+          const maskGrad = beamCtx.createRadialGradient(
+            localCx, localCy, outerRadius * 0.04,
+            localCx, localCy, outerRadius
+          );
+          maskGrad.addColorStop(0.0, `rgba(0, 0, 0, ${effectiveAlpha})`);
+          maskGrad.addColorStop(0.32, `rgba(0, 0, 0, ${effectiveAlpha * 0.94})`);
+          maskGrad.addColorStop(0.56, `rgba(0, 0, 0, ${effectiveAlpha * 0.64})`);
+          maskGrad.addColorStop(0.76, `rgba(0, 0, 0, ${effectiveAlpha * 0.25})`);
+          maskGrad.addColorStop(0.91, `rgba(0, 0, 0, ${effectiveAlpha * 0.06})`);
+          maskGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+          beamCtx.fillStyle = maskGrad;
+          beamCtx.fillRect(0, 0, diam, diam);
+
+          // Blit illuminated flashlight patch onto pitch-black room canvas
+          mainCtx.drawImage(beamBuffer, left, top);
+
+          // -------------------------------------------------------------------
+          // FLOATING DUST PARTICLES CAUGHT STRICTLY INSIDE THE FLASHLIGHT CONE
+          // -------------------------------------------------------------------
+          mainCtx.save();
+          for (let i = 0; i < DUST_COUNT; i++) {
+            const p = dustParticles[i];
+            p.x += (p.vx + Math.sin(timeSec * 0.7 + p.phase) * 0.003) * dt;
+            p.y += (p.vy + Math.cos(timeSec * 0.5 + p.phase) * 0.002) * dt;
+
+            if (p.x < 0) p.x += 1;
+            else if (p.x > 1) p.x -= 1;
+            if (p.y < 0) p.y += 1;
+            else if (p.y > 1) p.y -= 1;
+
+            const px = p.x * cw;
+            const py = p.y * ch;
+            const dist = Math.hypot(px - bx, py - by);
+
+            if (dist < outerRadius * 0.92) {
+              const beamFalloff = Math.pow(1 - dist / (outerRadius * 0.92), 2.1);
+              const shimmer = 0.7 + 0.3 * Math.sin(timeSec * 3.1 + p.phase);
+              const a = p.alpha * beamFalloff * effectiveAlpha * shimmer;
+
+              if (a > 0.008) {
+                const r = p.radius * dpr;
+                if (p.blurry) {
+                  const bokeh = mainCtx.createRadialGradient(px, py, 0, px, py, r * 2.1);
+                  bokeh.addColorStop(0, `rgba(195, 212, 228, ${a})`);
+                  bokeh.addColorStop(0.5, `rgba(165, 184, 202, ${a * 0.42})`);
+                  bokeh.addColorStop(1, 'rgba(140, 160, 180, 0)');
+                  mainCtx.fillStyle = bokeh;
+                  mainCtx.beginPath();
+                  mainCtx.arc(px, py, r * 2.1, 0, Math.PI * 2);
+                  mainCtx.fill();
+                } else {
+                  mainCtx.fillStyle = `rgba(205, 220, 235, ${a})`;
+                  mainCtx.beginPath();
+                  mainCtx.arc(px, py, r, 0, Math.PI * 2);
+                  mainCtx.fill();
+                }
+              }
+            }
+          }
+          mainCtx.restore();
+        } else {
+          soundEngine.updateProximity(0);
+        }
+
+        requestAnimationFrame(renderFrame);
+      }
+
+      // =========================================================================
+      // 8. INITIALIZATION & RESIZE HANDLING
+      // =========================================================================
+      initDustParticles();
+      // Immediately build complete procedural dark room + ghost so frame 0 is ready with zero delay
+      rebuildMasterRoomScene();
+      requestAnimationFrame(renderFrame);
+
+      // Load real photographic decayed room textures in background & seamlessly re-bake scene
+      Promise.all([
+        loadImageAsset(ROOM_IMAGE_URLS[0]),
+        loadImageAsset(ROOM_IMAGE_URLS[1])
+      ]).then(([roomImg, decayImg]) => {
+        if (roomImg || decayImg) {
+          loadedTextures.roomPrimary = roomImg;
+          loadedTextures.wallDecay = decayImg;
+          rebuildMasterRoomScene();
+        }
+      });
+
+      let resizeTimer = null;
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          rebuildMasterRoomScene();
+        }, 160);
+      });
+    })();
+  </script>
+</body>
+</html>
